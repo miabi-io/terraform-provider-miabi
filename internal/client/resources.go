@@ -20,6 +20,7 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -653,20 +654,26 @@ type Workspace struct {
 	Role        string `json:"role"`
 }
 
-// CurrentWorkspace lists the caller's workspaces and matches the resolved ref (id/uid/name).
+// CurrentWorkspace reads the workspace the client is bound to; Role stays empty for a workspace-scoped key, which may not list workspaces.
 func (c *Client) CurrentWorkspace(ctx context.Context) (*Workspace, error) {
-	var list []Workspace
-	if err := c.do(ctx, http.MethodGet, "/api/v1/workspaces", nil, &list); err != nil {
+	var w Workspace
+	if err := c.do(ctx, http.MethodGet, c.ws(""), nil, &w); err != nil {
 		return nil, err
 	}
-	ref := c.workspace
-	for i := range list {
-		w := &list[i]
-		if fmt.Sprintf("%d", w.ID) == ref || w.UID == ref || w.Name == ref {
-			return w, nil
+	var list []Workspace
+	if err := c.do(ctx, http.MethodGet, "/api/v1/workspaces", nil, &list); err != nil {
+		var apiErr *APIError
+		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusForbidden {
+			return &w, nil
+		}
+		return nil, err
+	}
+	for _, m := range list {
+		if m.ID == w.ID {
+			w.Role = m.Role
 		}
 	}
-	return nil, &APIError{StatusCode: http.StatusNotFound, Code: "not_found", Message: "workspace not found: " + ref}
+	return &w, nil
 }
 
 type CronJob struct {
