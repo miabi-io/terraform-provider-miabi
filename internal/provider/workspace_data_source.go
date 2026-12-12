@@ -59,7 +59,7 @@ func (d *workspaceDataSource) Schema(_ context.Context, _ datasource.SchemaReque
 			"uid":          schema.StringAttribute{MarkdownDescription: "Portable workspace uid.", Computed: true},
 			"name":         schema.StringAttribute{MarkdownDescription: "Workspace handle (slug).", Computed: true},
 			"display_name": schema.StringAttribute{MarkdownDescription: "Free-text display name.", Computed: true},
-			"role":         schema.StringAttribute{MarkdownDescription: "The caller's role in the workspace.", Computed: true},
+			"role":         schema.StringAttribute{MarkdownDescription: "The caller's role in the workspace; null with a workspace-scoped API key, which cannot read it.", Computed: true},
 		},
 	}
 }
@@ -79,6 +79,6 @@ func (d *workspaceDataSource) Read(ctx context.Context, _ datasource.ReadRequest
 		UID:         types.StringValue(w.UID),
 		Name:        types.StringValue(w.Name),
 		DisplayName: types.StringValue(w.DisplayName),
-		Role:        types.StringValue(w.Role),
+		Role:        optionalString(w.Role, types.StringNull()),
 	})...)
 }
