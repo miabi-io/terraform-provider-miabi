@@ -1,0 +1,16 @@
+# Built binary
+terraform-provider-miabi
+bin/
+dist/
+
+# Local Terraform state / runs
+*.tfstate
+*.tfstate.*
+.terraform/
+.terraform.lock.hcl
+crash.log
+
+# Editor
+.idea/
+.vscode/
+*.swp

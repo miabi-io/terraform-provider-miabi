@@ -1,0 +1,1 @@
+terraform import miabi_cronjob.nightly_report nightly-report
