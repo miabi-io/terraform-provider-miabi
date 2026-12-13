@@ -6,6 +6,9 @@ volumes, secrets and routes as code, then plan and apply them like any other inf
 
 The provider talks to Miabi's public `/api/v1` API. OpenTofu works out of the box.
 
+- Guide: [Terraform & OpenTofu](https://docs.miabi.io/docs/cicd/terraform) in the Miabi docs
+- Reference: [every resource and data source](https://registry.terraform.io/providers/miabi-io/miabi/latest/docs) on the Terraform Registry
+
 ## Requirements
 
 - Terraform 1.11 or later, or OpenTofu 1.11 or later. Write-only secret arguments need these versions.
