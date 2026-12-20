@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -67,6 +68,9 @@ type jobModel struct {
 	BackoffLimit   types.Int64  `tfsdk:"backoff_limit"`
 	SkipInitialRun types.Bool   `tfsdk:"skip_initial_run"`
 	LastStatus     types.String `tfsdk:"last_status"`
+	Env            types.Map    `tfsdk:"env"`
+	SecretEnv      types.Map    `tfsdk:"secret_env"`
+	InheritEnv     types.Bool   `tfsdk:"inherit_env"`
 }
 
 func (r *jobResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -74,10 +78,10 @@ func (r *jobResource) Metadata(_ context.Context, req resource.MetadataRequest, 
 }
 
 func (r *jobResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
-	resp.Schema = schema.Schema{
+	s := schema.Schema{
 		MarkdownDescription: "A declared one-off run in an application's runtime context (`kind: Job`). It runs " +
-			"according to `run_policy`: `onChange` when its command, entrypoint, image, registry, user or timeout " +
-			"change; `once` per name; `onRelease` each time a new release of the app becomes active; `beforeRelease` " +
+			"according to `run_policy`: `onChange` when its command, entrypoint, image, registry, user, timeout or " +
+			"environment change; `once` per name; `onRelease` each time a new release of the app becomes active; `beforeRelease` " +
 			"inside each deploy, in the new image, before the release starts, failing the deploy when it fails " +
 			"(`timeout_seconds` is then required). Re-applying " +
 			"an unchanged job never runs it again, and a failed run is retried only up to `backoff_limit`.\n\n" +
@@ -162,6 +166,8 @@ func (r *jobResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *
 			},
 		},
 	}
+	maps.Copy(s.Attributes, jobEnvAttributes("job"))
+	resp.Schema = s
 }
 
 func (r *jobResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -174,7 +180,7 @@ func (r *jobResource) Create(ctx context.Context, req resource.CreateRequest, re
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	r.apply(ctx, &plan, &resp.Diagnostics)
+	r.apply(ctx, &plan, false, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -182,20 +188,29 @@ func (r *jobResource) Create(ctx context.Context, req resource.CreateRequest, re
 }
 
 func (r *jobResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan jobModel
+	var plan, state jobModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	r.apply(ctx, &plan, &resp.Diagnostics)
+	r.apply(ctx, &plan, jobEnvManaged(state.Env, state.SecretEnv), &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
-func (r *jobResource) apply(ctx context.Context, m *jobModel, diags *diag.Diagnostics) {
-	manifest, err := r.manifest(ctx, m, diags)
+// wasManaged is true when the prior state managed env, so removing it from config clears the job's variables.
+func (r *jobResource) apply(ctx context.Context, m *jobModel, wasManaged bool, diags *diag.Diagnostics) {
+	var carried []client.JobEnvVar
+	if !wasManaged {
+		carried = r.unmanagedEnv(ctx, m, diags)
+	}
+	if diags.HasError() {
+		return
+	}
+	manifest, err := r.manifest(ctx, m, carried, diags)
 	if err != nil || diags.HasError() {
 		if err != nil {
 			diags.AddError("Unable to build job manifest", err.Error())
@@ -216,7 +231,30 @@ func (r *jobResource) apply(ctx context.Context, m *jobModel, diags *diag.Diagno
 }
 
 // manifest renders JSON, which the apply API's YAML parser accepts.
-func (r *jobResource) manifest(ctx context.Context, m *jobModel, diags *diag.Diagnostics) (string, error) {
+// unmanagedEnv returns the variables set outside Terraform, which a manifest without env would remove.
+func (r *jobResource) unmanagedEnv(ctx context.Context, m *jobModel, diags *diag.Diagnostics) []client.JobEnvVar {
+	if jobEnvManaged(m.Env, m.SecretEnv) {
+		return nil
+	}
+	def, err := r.client.FindJobDefinition(ctx, uint(m.ApplicationID.ValueInt64()), m.Name.ValueString())
+	if err != nil {
+		if !client.IsNotFound(err) {
+			diags.AddError("Unable to read job", err.Error())
+		}
+		return nil
+	}
+	for _, v := range def.Env {
+		// Its value never comes back, and sending the mask would change the job's fingerprint and run it again.
+		if v.IsSecret {
+			diags.AddAttributeError(path.Root("secret_env"), "Job has secret variables set outside Terraform",
+				fmt.Sprintf("Job %q has the secret variable %s. List the job's variables in env and secret_env to manage them here.", m.Name.ValueString(), v.Key))
+			return nil
+		}
+	}
+	return def.Env
+}
+
+func (r *jobResource) manifest(ctx context.Context, m *jobModel, carried []client.JobEnvVar, diags *diag.Diagnostics) (string, error) {
 	app, err := r.client.GetApp(ctx, uint(m.ApplicationID.ValueInt64()))
 	if err != nil {
 		return "", fmt.Errorf("application %d: %w", m.ApplicationID.ValueInt64(), err)
@@ -240,6 +278,22 @@ func (r *jobResource) manifest(ctx context.Context, m *jobModel, diags *diag.Dia
 	}
 	if v := m.RunAsUser.ValueString(); v != "" {
 		spec["security"] = map[string]string{"runAsUser": v}
+	}
+	if jobEnvManaged(m.Env, m.SecretEnv) {
+		env, sealed := jobEnvManifest(ctx, m.Env, m.SecretEnv, diags)
+		spec["env"] = env
+		if len(sealed) > 0 {
+			spec["secretEnv"] = sealed
+		}
+	} else if len(carried) > 0 {
+		env := map[string]string{}
+		for _, v := range carried {
+			env[v.Key] = v.Value
+		}
+		spec["env"] = env
+	}
+	if !m.InheritEnv.ValueBool() {
+		spec["inheritEnv"] = false
 	}
 	if m.RunPolicy.ValueString() == "onChange" {
 		spec["waitForDeploy"] = m.WaitForDeploy.ValueBool()
@@ -280,6 +334,8 @@ func (r *jobResource) Read(ctx context.Context, req resource.ReadRequest, resp *
 	state.HistoryLimit = types.Int64Value(int64(def.HistoryLimit))
 	state.BackoffLimit = types.Int64Value(int64(def.BackoffLimit))
 	state.LastStatus = types.StringValue(def.LastStatus)
+	state.InheritEnv = inheritEnvValue(def.InheritEnv)
+	state.Env, state.SecretEnv = jobEnvState(ctx, def.Env, state.Env, state.SecretEnv, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
@@ -289,7 +345,7 @@ func (r *jobResource) Delete(ctx context.Context, req resource.DeleteRequest, re
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	manifest, err := r.manifest(ctx, &state, &resp.Diagnostics)
+	manifest, err := r.manifest(ctx, &state, nil, &resp.Diagnostics)
 	if err != nil {
 		if client.IsNotFound(err) {
 			return
@@ -317,4 +373,5 @@ func (r *jobResource) ImportState(ctx context.Context, req resource.ImportStateR
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("name"), name)...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("skip_initial_run"), false)...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("wait_for_deploy"), true)...)
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("inherit_env"), true)...)
 }

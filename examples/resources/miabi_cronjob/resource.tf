@@ -5,4 +5,12 @@ resource "miabi_cronjob" "nightly_report" {
   command            = ["./api", "report", "send"]
   concurrency_policy = "forbid"
   timeout_secs       = 900
+
+  # On top of the app's variables.
+  env = {
+    REPORT_TO = "ops@example.com"
+  }
+  secret_env = {
+    SMTP_PASSWORD = var.smtp_password
+  }
 }
