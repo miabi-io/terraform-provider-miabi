@@ -104,7 +104,7 @@ func (r *jobResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *
 				Required:            true,
 			},
 			"entrypoint": schema.ListAttribute{
-				MarkdownDescription: "Overrides the image's entrypoint.",
+				MarkdownDescription: "Overrides the entrypoint. Unset uses the app's `entrypoint`, or the image's own when `image` is set.",
 				ElementType:         types.StringType,
 				Optional:            true,
 			},

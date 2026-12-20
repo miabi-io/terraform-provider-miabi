@@ -28,5 +28,5 @@ output "workspace_id" {
 - `display_name` (String) Free-text display name.
 - `id` (String) Numeric workspace id.
 - `name` (String) Workspace handle (slug).
-- `role` (String) The caller's role in the workspace.
+- `role` (String) The caller's role in the workspace; null with a workspace-scoped API key, which cannot read it.
 - `uid` (String) Portable workspace uid.

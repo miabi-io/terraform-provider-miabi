@@ -90,7 +90,7 @@ The provider reads the same settings as the `miabi` CLI.
 
 | Resource | Manages |
 |----------|---------|
-| `miabi_application` | An application from an image or a Git repository: deploys on create and on every change that affects the container. Covers env vars, ports, volumes, limits, GPUs, runtime and replicas. |
+| `miabi_application` | An application from an image or a Git repository: deploys on create and on every change that affects the container. Covers env vars, ports, volumes, limits, GPUs, runtime and replicas, entrypoint and command, and Git build options (source path, Dockerfile, target, build args). |
 | `miabi_route` | Publishes an application through the gateway on one or more hostnames, with middlewares and TLS. |
 | `miabi_database_instance` | A Postgres, MySQL, MariaDB, Redis, MongoDB or libSQL server. Changing `version` upgrades it in place. |
 | `miabi_database` | A logical database on an instance. |

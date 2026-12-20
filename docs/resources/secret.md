@@ -39,8 +39,10 @@ resource "miabi_secret" "db_pw" {
 
 ### Optional
 
+> **NOTE**: [Write-only arguments](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments) are supported in Terraform 1.11 and later.
+
 - `description` (String) Optional human-readable description. Editable in place.
-- `value_wo` (String, Sensitive) The secret value. Write-only: required on create and re-read from config whenever `value_wo_version` changes; never stored in state.
+- `value_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) The secret value. Write-only: required on create and re-read from config whenever `value_wo_version` changes; never stored in state.
 - `value_wo_version` (Number) Rotation trigger. Increment this whenever you change `value_wo` so Terraform sends the new value (write-only values are otherwise invisible to the plan).
 
 ### Read-Only
