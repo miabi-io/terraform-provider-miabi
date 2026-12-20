@@ -3,13 +3,13 @@
 page_title: "miabi_job Resource - miabi"
 subcategory: ""
 description: |-
-  A declared one-off run in an application's runtime context (kind: Job). It runs according to run_policy: onChange when its command, entrypoint, image, registry, user or timeout change; once per name; onRelease each time a new release of the app becomes active; beforeRelease inside each deploy, in the new image, before the release starts, failing the deploy when it fails (timeout_seconds is then required). Re-applying an unchanged job never runs it again, and a failed run is retried only up to backoff_limit.
+  A declared one-off run in an application's runtime context (kind: Job). It runs according to run_policy: onChange when its command, entrypoint, image, registry, user, timeout or environment change; once per name; onRelease each time a new release of the app becomes active; beforeRelease inside each deploy, in the new image, before the release starts, failing the deploy when it fails (timeout_seconds is then required). Re-applying an unchanged job never runs it again, and a failed run is retried only up to backoff_limit.
   Import with application_id/name.
 ---
 
 # miabi_job (Resource)
 
-A declared one-off run in an application's runtime context (`kind: Job`). It runs according to `run_policy`: `onChange` when its command, entrypoint, image, registry, user or timeout change; `once` per name; `onRelease` each time a new release of the app becomes active; `beforeRelease` inside each deploy, in the new image, before the release starts, failing the deploy when it fails (`timeout_seconds` is then required). Re-applying an unchanged job never runs it again, and a failed run is retried only up to `backoff_limit`.
+A declared one-off run in an application's runtime context (`kind: Job`). It runs according to `run_policy`: `onChange` when its command, entrypoint, image, registry, user, timeout or environment change; `once` per name; `onRelease` each time a new release of the app becomes active; `beforeRelease` inside each deploy, in the new image, before the release starts, failing the deploy when it fails (`timeout_seconds` is then required). Re-applying an unchanged job never runs it again, and a failed run is retried only up to `backoff_limit`.
 
 Import with `application_id/name`.
 
@@ -32,6 +32,13 @@ resource "miabi_job" "seed" {
   name           = "seed-catalog"
   command        = ["./api", "seed", "catalog"]
   run_policy     = "once"
+
+  # Only these variables, not the app's or stack's.
+  inherit_env = false
+  env = {
+    DATABASE_URL = "$${{ secrets.CATALOG_DATABASE_URL }}"
+    SEED_SIZE    = "1000"
+  }
 }
 ```
 
@@ -48,11 +55,14 @@ resource "miabi_job" "seed" {
 
 - `backoff_limit` (Number) Retries of a failed run (0-10); 0 never retries.
 - `entrypoint` (List of String) Overrides the entrypoint. Unset uses the app's `entrypoint`, or the image's own when `image` is set.
+- `env` (Map of String) Variables of the job's own runs, on top of the app's and stack's. Once `env` or `secret_env` is set they are authoritative: other variables of the job are removed, and removing both clears them. While neither has been set, variables added elsewhere are left alone. A value may reference a workspace secret as `${{ secrets.NAME }}` or another resource as `${{ applications.NAME.public_url }}`.
 - `history_limit` (Number) Finished runs to keep; 0 keeps the default 20.
 - `image` (String) Runs a different image in the app's runtime context; empty runs the app's active release.
+- `inherit_env` (Boolean) Give runs the app's and stack's variables (default `true`); `false` runs with only `env` and `secret_env`.
 - `registry` (String) Name of the Registry credential that pulls `image`.
 - `run_as_user` (String) Account runs use; empty inherits the app's.
 - `run_policy` (String) `onChange` (default), `once`, `onRelease` or `beforeRelease`.
+- `secret_env` (Map of String, Sensitive) Variables stored encrypted. The API never returns their values, so only removal is detected as drift.
 - `skip_initial_run` (Boolean) Create the job without running it, to adopt one that already ran. Only read on create.
 - `timeout_seconds` (Number) Stops a run that takes longer; 0 uses the platform default.
 - `wait_for_deploy` (Boolean) `onChange` only: hold a run while the app deploys, then run on the new release.

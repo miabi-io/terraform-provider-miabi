@@ -23,6 +23,14 @@ resource "miabi_cronjob" "nightly_report" {
   command            = ["./api", "report", "send"]
   concurrency_policy = "forbid"
   timeout_secs       = 900
+
+  # On top of the app's variables.
+  env = {
+    REPORT_TO = "ops@example.com"
+  }
+  secret_env = {
+    SMTP_PASSWORD = var.smtp_password
+  }
 }
 ```
 
@@ -42,10 +50,13 @@ resource "miabi_cronjob" "nightly_report" {
 - `display_name` (String) Label shown in the console.
 - `enabled` (Boolean) False pauses the schedule.
 - `entrypoint` (List of String) Overrides the entrypoint. Unset uses the app's `entrypoint`, or the image's own when `image` is set.
+- `env` (Map of String) Variables of the cronjob's own runs, on top of the app's and stack's. Once `env` or `secret_env` is set they are authoritative: other variables of the cronjob are removed, and removing both clears them. While neither has been set, variables added elsewhere are left alone. A value may reference a workspace secret as `${{ secrets.NAME }}` or another resource as `${{ applications.NAME.public_url }}`.
 - `history_limit` (Number) Finished runs to keep; 0 keeps the default 20.
 - `image` (String) Runs a different image in the app's runtime context; empty runs the app's active release.
+- `inherit_env` (Boolean) Give runs the app's and stack's variables (default `true`); `false` runs with only `env` and `secret_env`.
 - `registry_id` (Number) Registry credential that pulls `image`.
 - `run_as_user` (String) Account runs use (`uid`, `uid:gid`, `name`, `name:group`); empty inherits the app's.
+- `secret_env` (Map of String, Sensitive) Variables stored encrypted. The API never returns their values, so only removal is detected as drift.
 - `timeout_secs` (Number) Stops a run that takes longer; 0 uses the platform default.
 
 ### Read-Only

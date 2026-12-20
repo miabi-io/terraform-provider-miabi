@@ -14,4 +14,11 @@ resource "miabi_job" "seed" {
   name           = "seed-catalog"
   command        = ["./api", "seed", "catalog"]
   run_policy     = "once"
+
+  # Only these variables, not the app's or stack's.
+  inherit_env = false
+  env = {
+    DATABASE_URL = "$${{ secrets.CATALOG_DATABASE_URL }}"
+    SEED_SIZE    = "1000"
+  }
 }

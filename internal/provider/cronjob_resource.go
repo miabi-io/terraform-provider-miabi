@@ -19,6 +19,7 @@ package provider
 
 import (
 	"context"
+	"maps"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -62,6 +63,9 @@ type cronJobModel struct {
 	ConcurrencyPolicy types.String `tfsdk:"concurrency_policy"`
 	HistoryLimit      types.Int64  `tfsdk:"history_limit"`
 	Enabled           types.Bool   `tfsdk:"enabled"`
+	Env               types.Map    `tfsdk:"env"`
+	SecretEnv         types.Map    `tfsdk:"secret_env"`
+	InheritEnv        types.Bool   `tfsdk:"inherit_env"`
 }
 
 func (r *cronJobResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -69,7 +73,7 @@ func (r *cronJobResource) Metadata(_ context.Context, req resource.MetadataReque
 }
 
 func (r *cronJobResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
-	resp.Schema = schema.Schema{
+	s := schema.Schema{
 		MarkdownDescription: "A schedule that runs a command in an application's runtime context (same image, env, " +
 			"networks and volumes) on a cron expression, evaluated in UTC.\n\nImport with the numeric cronjob id.",
 		Attributes: map[string]schema.Attribute{
@@ -149,6 +153,8 @@ func (r *cronJobResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 			},
 		},
 	}
+	maps.Copy(s.Attributes, jobEnvAttributes("cronjob"))
+	resp.Schema = s
 }
 
 func (r *cronJobResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -161,10 +167,21 @@ func (r *cronJobResource) Create(ctx context.Context, req resource.CreateRequest
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	cj, err := r.client.CreateCronJob(ctx, cronJobInput(ctx, plan, &resp.Diagnostics))
+	in := cronJobInput(ctx, plan, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	cj, err := r.client.CreateCronJob(ctx, in)
 	if err != nil {
 		resp.Diagnostics.AddError("Unable to create cronjob", err.Error())
 		return
+	}
+	// The server's insert drops enabled=false (a GORM default:true column), so a paused schedule is saved again.
+	if cj.Enabled && !in.Enabled {
+		if cj, err = r.client.UpdateCronJob(ctx, cj.ID, in); err != nil {
+			resp.Diagnostics.AddError("Unable to pause the new cronjob", err.Error())
+			return
+		}
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, cronJobToModel(ctx, cj, plan, &resp.Diagnostics))...)
 }
@@ -208,7 +225,10 @@ func (r *cronJobResource) Update(ctx context.Context, req resource.UpdateRequest
 		return
 	}
 	in := cronJobInput(ctx, plan, &resp.Diagnostics)
-	in.Env, in.InheritEnv = cur.Env, cur.InheritEnv
+	// Removing env from config clears the schedule's variables; never-managed ones are sent back as read.
+	if !jobEnvManaged(plan.Env, plan.SecretEnv) && !jobEnvManaged(state.Env, state.SecretEnv) {
+		in.Env = cur.Env
+	}
 	cj, err := r.client.UpdateCronJob(ctx, id, in)
 	if err != nil {
 		resp.Diagnostics.AddError("Unable to update cronjob", err.Error())
@@ -250,6 +270,10 @@ func cronJobInput(ctx context.Context, m cronJobModel, diags *diag.Diagnostics) 
 		ConcurrencyPolicy: m.ConcurrencyPolicy.ValueString(),
 		HistoryLimit:      int(m.HistoryLimit.ValueInt64()),
 		Enabled:           m.Enabled.ValueBool(),
+		InheritEnv:        m.InheritEnv.ValueBoolPointer(),
+	}
+	if jobEnvManaged(m.Env, m.SecretEnv) {
+		in.Env = jobEnvInput(ctx, m.Env, m.SecretEnv, diags)
 	}
 	if !m.RegistryID.IsNull() && !m.RegistryID.IsUnknown() {
 		id := uint(m.RegistryID.ValueInt64())
@@ -275,7 +299,9 @@ func cronJobToModel(ctx context.Context, cj *client.CronJob, prior cronJobModel,
 		ConcurrencyPolicy: types.StringValue(cj.ConcurrencyPolicy),
 		HistoryLimit:      types.Int64Value(int64(cj.HistoryLimit)),
 		Enabled:           types.BoolValue(cj.Enabled),
+		InheritEnv:        inheritEnvValue(cj.InheritEnv),
 	}
+	m.Env, m.SecretEnv = jobEnvState(ctx, cj.Env, prior.Env, prior.SecretEnv, diags)
 	if cj.RegistryID != nil {
 		m.RegistryID = types.Int64Value(int64(*cj.RegistryID))
 	}

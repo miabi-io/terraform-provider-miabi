@@ -19,7 +19,6 @@ package client
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -728,9 +727,18 @@ type CronJob struct {
 	Enabled           bool     `json:"enabled"`
 	ConcurrencyPolicy string   `json:"concurrency_policy"`
 	HistoryLimit      int      `json:"history_limit"`
-	// Not managed by the provider; carried through because the server's PUT resets them when omitted.
-	Env        json.RawMessage `json:"env,omitempty"`
-	InheritEnv *bool           `json:"inherit_env,omitempty"`
+	// The server's PUT replaces both, so an unmanaged env is sent back as read; a masked secret keeps its stored value.
+	Env        []JobEnvVar `json:"env"`
+	InheritEnv *bool       `json:"inherit_env,omitempty"`
+}
+
+// JobEnvMask stands in for a secret value in responses; sending it back keeps the stored value.
+const JobEnvMask = "••••••••"
+
+type JobEnvVar struct {
+	Key      string `json:"key"`
+	Value    string `json:"value"`
+	IsSecret bool   `json:"is_secret,omitempty"`
 }
 
 func (c *Client) CreateCronJob(ctx context.Context, in CronJob) (*CronJob, error) {
@@ -753,19 +761,21 @@ func (c *Client) DeleteCronJob(ctx context.Context, id uint) error {
 }
 
 type JobDefinition struct {
-	ID            uint     `json:"id"`
-	ApplicationID uint     `json:"application_id"`
-	Name          string   `json:"name"`
-	Command       []string `json:"command"`
-	Entrypoint    []string `json:"entrypoint,omitempty"`
-	Image         string   `json:"image,omitempty"`
-	RunAsUser     string   `json:"run_as_user,omitempty"`
-	TimeoutSecs   int      `json:"timeout_secs"`
-	RunPolicy     string   `json:"run_policy"`
-	WaitForDeploy bool     `json:"wait_for_deploy"`
-	HistoryLimit  int      `json:"history_limit"`
-	BackoffLimit  int      `json:"backoff_limit"`
-	LastStatus    string   `json:"last_status,omitempty"`
+	ID            uint        `json:"id"`
+	ApplicationID uint        `json:"application_id"`
+	Name          string      `json:"name"`
+	Command       []string    `json:"command"`
+	Entrypoint    []string    `json:"entrypoint,omitempty"`
+	Image         string      `json:"image,omitempty"`
+	RunAsUser     string      `json:"run_as_user,omitempty"`
+	TimeoutSecs   int         `json:"timeout_secs"`
+	RunPolicy     string      `json:"run_policy"`
+	WaitForDeploy bool        `json:"wait_for_deploy"`
+	HistoryLimit  int         `json:"history_limit"`
+	BackoffLimit  int         `json:"backoff_limit"`
+	Env           []JobEnvVar `json:"env"`
+	InheritEnv    *bool       `json:"inherit_env"`
+	LastStatus    string      `json:"last_status,omitempty"`
 }
 
 func (c *Client) FindJobDefinition(ctx context.Context, appID uint, name string) (*JobDefinition, error) {
