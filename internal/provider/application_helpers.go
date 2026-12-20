@@ -20,6 +20,10 @@ package provider
 import (
 	"cmp"
 	"context"
+	"net/url"
+	pathpkg "path"
+	"regexp"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -247,4 +251,108 @@ func (retryUndeployed) PlanModifyString(ctx context.Context, req planmodifier.St
 	if deploy.ValueBool() {
 		resp.PlanValue = types.StringUnknown()
 	}
+}
+
+func stringMapOrNil(ctx context.Context, m types.Map, diags *diag.Diagnostics) map[string]string {
+	if m.IsNull() || m.IsUnknown() {
+		return nil
+	}
+	return stringMap(ctx, m, diags)
+}
+
+func nonNilMap(m map[string]string) map[string]string {
+	if m == nil {
+		return map[string]string{}
+	}
+	return m
+}
+
+// managedString leaves an unset attribute null, so a value set in the console is not drift, and keeps an equivalent configured value.
+func managedString(cfg types.String, api string, norm func(string) string) types.String {
+	if cfg.IsNull() || cfg.IsUnknown() {
+		return cfg
+	}
+	return keepEquivalentString(cfg, api, norm)
+}
+
+// changedString sends a changed value, and "" when the attribute was removed, so an unmanaged one is never touched.
+func changedString(plan, state types.String) *string {
+	if plan.IsUnknown() || plan.Equal(state) {
+		return nil
+	}
+	v := plan.ValueString()
+	return &v
+}
+
+// carryBuildOptions sends the stored build options the configuration leaves unset, since the source endpoint replaces them all.
+func carryBuildOptions(ctx context.Context, src *client.AppSource, plan applicationModel, cur *client.Application, diags *diag.Diagnostics) {
+	if plan.SourcePath.IsNull() {
+		src.SourcePath = cur.SourcePath
+	}
+	if plan.Dockerfile.IsNull() {
+		src.Dockerfile = cur.Dockerfile
+	}
+	if plan.BuildTarget.IsNull() {
+		src.BuildTarget = cur.BuildTarget
+	}
+	if plan.BuildArgs.IsNull() {
+		src.BuildArgs = cur.BuildArgs
+	} else {
+		src.BuildArgs = stringMapOrNil(ctx, plan.BuildArgs, diags)
+	}
+}
+
+// cleanBuildPath mirrors the server, which stores "." as "" and "./x/" as "x".
+func cleanBuildPath(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	if c := pathpkg.Clean(p); c != "." {
+		return c
+	}
+	return ""
+}
+
+// keepEquivalentGitURL keeps the configured URL when the server stored its saved repository's spelling of the same one.
+func keepEquivalentGitURL(cfg types.String, api string) types.String {
+	if !cfg.IsNull() && !cfg.IsUnknown() && api != "" && gitURLKey(cfg.ValueString()) == gitURLKey(api) {
+		return cfg
+	}
+	return types.StringValue(api)
+}
+
+var gitSCPRe = regexp.MustCompile(`^(?:[^@/]+@)?([^:/]+):([^/].*)$`)
+
+var gitDefaultPorts = map[string]string{"https": "443", "http": "80", "ssh": "22", "git": "9418"}
+
+// gitURLKey mirrors the server's repository matching: case-insensitive host, no credentials, default port, trailing slash or .git.
+func gitURLKey(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	var scheme, host, p string
+	if !strings.Contains(s, "://") {
+		if m := gitSCPRe.FindStringSubmatch(s); m != nil {
+			scheme, host, p = "ssh", strings.ToLower(m[1]), "/"+m[2]
+		}
+	} else if u, err := url.Parse(s); err == nil && u.Host != "" {
+		scheme, host, p = strings.ToLower(u.Scheme), strings.ToLower(u.Hostname()), u.Path
+		if port := u.Port(); port != "" && port != gitDefaultPorts[scheme] {
+			host += ":" + port
+		}
+	}
+	if host == "" {
+		return strings.ToLower(trimGitPath(s))
+	}
+	return scheme + "://" + host + trimGitPath(p)
+}
+
+func trimGitPath(p string) string {
+	p = strings.TrimRight(p, "/")
+	if strings.HasSuffix(strings.ToLower(p), ".git") {
+		p = p[:len(p)-4]
+	}
+	return strings.TrimRight(p, "/")
 }

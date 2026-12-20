@@ -62,10 +62,16 @@ type applicationModel struct {
 	GitRepo       types.String `tfsdk:"git_repo"`
 	GitRef        types.String `tfsdk:"git_ref"`
 	BuildMethod   types.String `tfsdk:"build_method"`
+	SourcePath    types.String `tfsdk:"source_path"`
+	Dockerfile    types.String `tfsdk:"dockerfile"`
+	BuildTarget   types.String `tfsdk:"build_target"`
+	BuildArgs     types.Map    `tfsdk:"build_args"`
 	ServerID      types.Int64  `tfsdk:"server_id"`
 	Location      types.String `tfsdk:"location"`
 	Node          types.String `tfsdk:"node"`
 	Command       types.List   `tfsdk:"command"`
+	Entrypoint    types.List   `tfsdk:"entrypoint"`
+	MiabiEnv      types.Bool   `tfsdk:"miabi_env"`
 	MemoryBytes   types.Int64  `tfsdk:"memory_bytes"`
 	NanoCPUs      types.Int64  `tfsdk:"nano_cpus"`
 	GPUCount      types.Int64  `tfsdk:"gpu_count"`
@@ -153,10 +159,12 @@ func (r *applicationResource) Schema(_ context.Context, _ resource.SchemaRequest
 				PlanModifiers:       []planmodifier.String{keepUnlessSourceChanges{}},
 			},
 			"git_repo": schema.StringAttribute{
-				MarkdownDescription: "Git clone URL, e.g. `https://github.com/org/web`. Git source only.",
-				Optional:            true,
-				Computed:            true,
-				PlanModifiers:       []planmodifier.String{keepUnlessSourceChanges{}},
+				MarkdownDescription: "Git clone URL, e.g. `https://github.com/org/web`. Git source only. Miabi attaches " +
+					"the app to the workspace's saved Git repository with this URL, creating one when none exists; a " +
+					"token in the URL moves into that repository's credential. The repository stays when the app is destroyed.",
+				Optional:      true,
+				Computed:      true,
+				PlanModifiers: []planmodifier.String{keepUnlessSourceChanges{}},
 			},
 			"git_ref": schema.StringAttribute{
 				MarkdownDescription: "Git branch or ref to build. Git source only; defaults to the repository's default branch.",
@@ -169,6 +177,24 @@ func (r *applicationResource) Schema(_ context.Context, _ resource.SchemaRequest
 				Optional:            true,
 				Computed:            true,
 				PlanModifiers:       []planmodifier.String{keepUnlessSourceChanges{}},
+			},
+			"source_path": schema.StringAttribute{
+				MarkdownDescription: "Build context inside the repository, e.g. `services/api`; unset builds from the root. Git source only.",
+				Optional:            true,
+			},
+			"dockerfile": schema.StringAttribute{
+				MarkdownDescription: "Dockerfile path relative to `source_path`; unset uses `Dockerfile`. Git source, Dockerfile builds only.",
+				Optional:            true,
+			},
+			"build_target": schema.StringAttribute{
+				MarkdownDescription: "Multi-stage build target to stop at. Git source, Dockerfile builds only.",
+				Optional:            true,
+			},
+			"build_args": schema.MapAttribute{
+				MarkdownDescription: "Dockerfile `ARG` values. A value may reference a workspace secret as " +
+					"`${{ secrets.NAME }}`; it reaches the build as a BuildKit secret, never as an image layer. Git source, Dockerfile builds only.",
+				Optional:    true,
+				ElementType: types.StringType,
 			},
 			"server_id": schema.Int64Attribute{
 				MarkdownDescription: "Node to place the app on (unset = the local node). Platform admins only. Immutable.",
@@ -191,6 +217,19 @@ func (r *applicationResource) Schema(_ context.Context, _ resource.SchemaRequest
 				MarkdownDescription: "Override the container command (argv).",
 				Optional:            true,
 				ElementType:         types.StringType,
+			},
+			"entrypoint": schema.ListAttribute{
+				MarkdownDescription: "Override the image's `ENTRYPOINT` (argv). `[\"\"]` clears it so `command` runs on its own; " +
+					"unset or removed keeps the image's. Jobs of the app inherit it.",
+				Optional:    true,
+				ElementType: types.StringType,
+			},
+			"miabi_env": schema.BoolAttribute{
+				MarkdownDescription: "Inject the `MIABI_*` variables (release, node, public URL, limits) at each deploy. " +
+					"Defaults to `true`.",
+				Optional: true,
+				Computed: true,
+				Default:  booldefault.StaticBool(true),
 			},
 			"memory_bytes": schema.Int64Attribute{
 				MarkdownDescription: "Memory limit in bytes (`0` = unlimited).",
@@ -380,10 +419,15 @@ func (r *applicationResource) Create(ctx context.Context, req resource.CreateReq
 		GitRepo:       plan.GitRepo.ValueString(),
 		GitRef:        plan.GitRef.ValueString(),
 		BuildMethod:   plan.BuildMethod.ValueString(),
+		SourcePath:    plan.SourcePath.ValueString(),
+		Dockerfile:    plan.Dockerfile.ValueString(),
+		BuildTarget:   plan.BuildTarget.ValueString(),
+		BuildArgs:     stringMapOrNil(ctx, plan.BuildArgs, &resp.Diagnostics),
 		ServerID:      uint(plan.ServerID.ValueInt64()),
 		Location:      plan.Location.ValueString(),
 		Node:          plan.Node.ValueString(),
 		Command:       cmd,
+		Entrypoint:    stringList(ctx, plan.Entrypoint, &resp.Diagnostics),
 		MemoryBytes:   plan.MemoryBytes.ValueInt64(),
 		NanoCPUs:      plan.NanoCPUs.ValueInt64(),
 		GPUCount:      plan.GPUCount.ValueInt64(),
@@ -410,6 +454,13 @@ func (r *applicationResource) Create(ctx context.Context, req resource.CreateReq
 		return
 	}
 
+	// The create body has no miabi_env, so an opt-out is saved before the first deploy.
+	if !plan.MiabiEnv.ValueBool() {
+		if err := r.client.SetAppMiabiEnv(ctx, a.ID, false); err != nil {
+			resp.Diagnostics.AddError("Unable to turn off the MIABI_* variables", err.Error())
+			return
+		}
+	}
 	for volID, mPath := range mountSet(ctx, plan.Mounts, &resp.Diagnostics) {
 		if err := r.client.AttachVolume(ctx, a.ID, volID, mPath); err != nil {
 			resp.Diagnostics.AddError("Unable to attach volume",
@@ -488,7 +539,8 @@ func (r *applicationResource) Update(ctx context.Context, req resource.UpdateReq
 				return
 			}
 			src.Builder, src.Buildpacks, src.BuildEnv = cur.Builder, cur.Buildpacks, cur.BuildEnv
-			if src.GitRepo == cur.GitRepo {
+			carryBuildOptions(ctx, &src, plan, cur, &resp.Diagnostics)
+			if gitURLKey(src.GitRepo) == gitURLKey(cur.GitRepo) {
 				src.GitRepositoryID = cur.GitRepositoryID
 			}
 		}
@@ -523,6 +575,24 @@ func (r *applicationResource) Update(ctx context.Context, req resource.UpdateReq
 			cmd = []string{}
 		}
 		in.Command = &cmd
+	}
+	if !plan.Entrypoint.Equal(state.Entrypoint) {
+		ep := stringList(ctx, plan.Entrypoint, &resp.Diagnostics)
+		if ep == nil {
+			ep = []string{}
+		}
+		in.Entrypoint = &ep
+	}
+	if !plan.MiabiEnv.IsUnknown() && !plan.MiabiEnv.Equal(state.MiabiEnv) {
+		v := plan.MiabiEnv.ValueBool()
+		in.MiabiEnv = &v
+	}
+	in.SourcePath = changedString(plan.SourcePath, state.SourcePath)
+	in.Dockerfile = changedString(plan.Dockerfile, state.Dockerfile)
+	in.BuildTarget = changedString(plan.BuildTarget, state.BuildTarget)
+	if !plan.BuildArgs.Equal(state.BuildArgs) {
+		args := stringMap(ctx, plan.BuildArgs, &resp.Diagnostics)
+		in.BuildArgs = &args
 	}
 	if !plan.DisplayName.IsUnknown() {
 		in.DisplayName = plan.DisplayName.ValueString()
@@ -714,9 +784,15 @@ func (r *applicationResource) setState(ctx context.Context, a *client.Applicatio
 		SourceType:    types.StringValue(a.SourceType),
 		Image:         types.StringValue(a.Image),
 		Tag:           types.StringValue(a.Tag),
-		GitRepo:       types.StringValue(a.GitRepo),
+		GitRepo:       keepEquivalentGitURL(cfg.GitRepo, a.GitRepo),
 		GitRef:        types.StringValue(a.GitRef),
 		BuildMethod:   types.StringValue(a.BuildMethod),
+		SourcePath:    managedString(cfg.SourcePath, a.SourcePath, cleanBuildPath),
+		Dockerfile:    managedString(cfg.Dockerfile, a.Dockerfile, cleanBuildPath),
+		BuildTarget:   managedString(cfg.BuildTarget, a.BuildTarget, identity[string]),
+		BuildArgs:     cfg.BuildArgs,
+		Entrypoint:    cfg.Entrypoint,
+		MiabiEnv:      types.BoolValue(!a.MiabiEnvOff),
 		ServerID:      types.Int64Value(int64(a.ServerID)),
 		Location:      cfg.Location,
 		Node:          types.StringValue(a.Node),
@@ -761,6 +837,16 @@ func (r *applicationResource) setState(ctx context.Context, a *client.Applicatio
 		cmd, d := types.ListValueFrom(ctx, types.StringType, a.Command)
 		diags.Append(d...)
 		m.Command = cmd
+	}
+	if !cfg.Entrypoint.IsNull() && !cfg.Entrypoint.IsUnknown() {
+		ep, d := types.ListValueFrom(ctx, types.StringType, a.Entrypoint)
+		diags.Append(d...)
+		m.Entrypoint = ep
+	}
+	if !cfg.BuildArgs.IsNull() && !cfg.BuildArgs.IsUnknown() {
+		args, d := types.MapValueFrom(ctx, types.StringType, nonNilMap(a.BuildArgs))
+		diags.Append(d...)
+		m.BuildArgs = args
 	}
 	if env != nil || (cfg.Env.IsNull() && cfg.SecretEnv.IsNull()) {
 		m.Env, m.SecretEnv = envFromAPI(ctx, env, cfg.Env, cfg.SecretEnv, diags)
@@ -827,6 +913,9 @@ func appSourceFrom(plan applicationModel) client.AppSource {
 			GitRepo:     plan.GitRepo.ValueString(),
 			GitRef:      plan.GitRef.ValueString(),
 			BuildMethod: plan.BuildMethod.ValueString(),
+			SourcePath:  plan.SourcePath.ValueString(),
+			Dockerfile:  plan.Dockerfile.ValueString(),
+			BuildTarget: plan.BuildTarget.ValueString(),
 		}
 	}
 	return client.AppSource{

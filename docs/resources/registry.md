@@ -49,7 +49,9 @@ resource "miabi_application" "api" {
 
 ### Optional
 
-- `secret_wo` (String, Sensitive) The password or access token. Write-only: required on create and re-read from config whenever `secret_wo_version` changes; never stored in state. May instead be a reference to a workspace secret — `"${{ secrets.NAME }}"` — in which case Miabi reads the value from the vault on every pull and rotating that secret rotates this credential (no `secret_wo_version` bump needed).
+> **NOTE**: [Write-only arguments](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments) are supported in Terraform 1.11 and later.
+
+- `secret_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) The password or access token. Write-only: required on create and re-read from config whenever `secret_wo_version` changes; never stored in state. May instead be a reference to a workspace secret — `"${{ secrets.NAME }}"` — in which case Miabi reads the value from the vault on every pull and rotating that secret rotates this credential (no `secret_wo_version` bump needed).
 - `secret_wo_version` (Number) Rotation trigger. Increment this whenever you change `secret_wo` so Terraform sends the new value (write-only values are otherwise invisible to the plan).
 - `server` (String) Registry host, e.g. `ghcr.io` or `registry.example.com:5000`. Omit for Docker Hub (`registry-1.docker.io`). Any scheme is stripped server-side.
 - `username` (String) Username the credential authenticates as.

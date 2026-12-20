@@ -41,7 +41,7 @@ resource "miabi_cronjob" "nightly_report" {
 - `concurrency_policy` (String) What a fire does while the previous run is active: `allow`, `forbid` or `replace`.
 - `display_name` (String) Label shown in the console.
 - `enabled` (Boolean) False pauses the schedule.
-- `entrypoint` (List of String) Overrides the image's entrypoint.
+- `entrypoint` (List of String) Overrides the entrypoint. Unset uses the app's `entrypoint`, or the image's own when `image` is set.
 - `history_limit` (Number) Finished runs to keep; 0 keeps the default 20.
 - `image` (String) Runs a different image in the app's runtime context; empty runs the app's active release.
 - `registry_id` (Number) Registry credential that pulls `image`.

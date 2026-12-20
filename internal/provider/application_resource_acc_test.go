@@ -156,3 +156,109 @@ func testAccCheckAppEnv(addr string, want map[string]string, absent []string) re
 		return nil
 	}
 }
+
+// Saves without deploying, so no build runs; the repository URL is spelled unlike the server's to prove the echo is kept.
+func TestAccApplicationBuildOptions(t *testing.T) {
+	name := testAccName("tf-acc-git")
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy: testAccCheckGone("miabi_application", func(c *client.Client, id uint) error {
+			_, err := c.GetApp(context.Background(), id)
+			return err
+		}),
+		Steps: []resource.TestStep{
+			{
+				Config: testAccGitAppConfig(name, "main", `
+  source_path  = "./"
+  dockerfile   = "Dockerfile"
+  build_args   = { VERSION = "4.0.0" }
+  entrypoint   = ["/bin/sh", "-c"]
+  miabi_env    = false`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("miabi_application.git", "git_repo", "https://GitHub.com/miabi-io/guestbook.git/"),
+					resource.TestCheckResourceAttr("miabi_application.git", "source_path", "./"),
+					resource.TestCheckResourceAttr("miabi_application.git", "build_args.VERSION", "4.0.0"),
+					resource.TestCheckResourceAttr("miabi_application.git", "entrypoint.#", "2"),
+					resource.TestCheckResourceAttr("miabi_application.git", "miabi_env", "false"),
+					testAccCheckApp("miabi_application.git", func(a *client.Application) error {
+						if a.GitRepositoryID == nil || a.Dockerfile != "Dockerfile" || !a.MiabiEnvOff {
+							return fmt.Errorf("saved %+v", a)
+						}
+						return nil
+					}),
+				),
+			},
+			{
+				// A ref change goes through the whole-source endpoint, which must not drop a build target set outside Terraform.
+				PreConfig: func() { testAccSetBuildTarget(t, name, "final") },
+				Config: testAccGitAppConfig(name, "dev", `
+  dockerfile = "Dockerfile"
+  build_args = { VERSION = "4.0.1" }
+  entrypoint = [""]`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("miabi_application.git", "git_ref", "dev"),
+					resource.TestCheckResourceAttr("miabi_application.git", "miabi_env", "true"),
+					testAccCheckApp("miabi_application.git", func(a *client.Application) error {
+						if a.GitRef != "dev" || a.Dockerfile != "Dockerfile" || a.BuildTarget != "final" || a.SourcePath != "" ||
+							a.BuildArgs["VERSION"] != "4.0.1" || len(a.Entrypoint) != 1 || a.Entrypoint[0] != "" || a.MiabiEnvOff {
+							return fmt.Errorf("saved %+v", a)
+						}
+						return nil
+					}),
+				),
+			},
+		},
+	})
+}
+
+func testAccSetBuildTarget(t *testing.T, name, target string) {
+	ctx := context.Background()
+	c, err := testAccClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := c.LookupID(ctx, client.KindApplication, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.UpdateApp(ctx, id, client.AppUpdate{BuildTarget: &target}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func testAccGitAppConfig(name, ref, extra string) string {
+	return fmt.Sprintf(`
+resource "miabi_application" "git" {
+  name         = %q
+  source_type  = "git"
+  git_repo     = "https://GitHub.com/miabi-io/guestbook.git/"
+  git_ref      = %q
+  build_method = "dockerfile"
+  deploy       = false
+%s
+}
+`, name, ref, extra)
+}
+
+func testAccCheckApp(addr string, check func(*client.Application) error) resource.TestCheckFunc {
+	return func(s *terraform.State) error {
+		rs, ok := s.RootModule().Resources[addr]
+		if !ok {
+			return fmt.Errorf("%s not in state", addr)
+		}
+		id, err := strconv.ParseUint(rs.Primary.ID, 10, 64)
+		if err != nil {
+			return err
+		}
+		c, err := testAccClient()
+		if err != nil {
+			return err
+		}
+		a, err := c.GetApp(context.Background(), uint(id))
+		if err != nil {
+			return err
+		}
+		return check(a)
+	}
+}

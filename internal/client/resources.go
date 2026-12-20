@@ -347,12 +347,18 @@ type Application struct {
 	GitRepo     string `json:"git_repo"`
 	GitRef      string `json:"git_ref"`
 	BuildMethod string `json:"build_method"`
-	// Build settings the provider does not manage, read so a source change can carry them over.
+	// Builder, Buildpacks and BuildEnv are not managed; they are read so a source change can carry them over.
 	GitRepositoryID *uint             `json:"git_repository_id"`
 	Builder         string            `json:"builder"`
 	Buildpacks      []string          `json:"buildpacks"`
 	BuildEnv        map[string]string `json:"build_env"`
+	SourcePath      string            `json:"source_path"`
+	Dockerfile      string            `json:"dockerfile"`
+	BuildTarget     string            `json:"build_target"`
+	BuildArgs       map[string]string `json:"build_args"`
 	Command         []string          `json:"command"`
+	Entrypoint      []string          `json:"entrypoint"`
+	MiabiEnvOff     bool              `json:"miabi_env_disabled"`
 	MemoryBytes     int64             `json:"memory_bytes"`
 	NanoCPUs        int64             `json:"nano_cpus"`
 	GPUCount        int64             `json:"gpu_count"`
@@ -387,30 +393,35 @@ type AppPort struct {
 }
 
 type AppCreate struct {
-	DisplayName   string    `json:"display_name"`
-	Name          string    `json:"name"`
-	SourceType    string    `json:"source_type,omitempty"`
-	Image         string    `json:"image,omitempty"`
-	Tag           string    `json:"tag,omitempty"`
-	GitRepo       string    `json:"git_repo,omitempty"`
-	GitRef        string    `json:"git_ref,omitempty"`
-	BuildMethod   string    `json:"build_method,omitempty"`
-	ServerID      uint      `json:"server_id,omitempty"`
-	Location      string    `json:"location,omitempty"`
-	Node          string    `json:"node,omitempty"`
-	Command       []string  `json:"command,omitempty"`
-	MemoryBytes   int64     `json:"memory_bytes,omitempty"`
-	NanoCPUs      int64     `json:"nano_cpus,omitempty"`
-	GPUCount      int64     `json:"gpu_count,omitempty"`
-	GPUKind       string    `json:"gpu_kind,omitempty"`
-	GPUCaps       []string  `json:"gpu_capabilities,omitempty"`
-	RunAsUser     string    `json:"run_as_user,omitempty"`
-	RestartPolicy string    `json:"restart_policy,omitempty"`
-	RuntimeKind   string    `json:"runtime_kind,omitempty"`
-	Replicas      int64     `json:"replicas,omitempty"`
-	Ports         []AppPort `json:"ports,omitempty"`
-	Port          int64     `json:"port,omitempty"`
-	RegistryID    *uint     `json:"registry_id,omitempty"`
+	DisplayName   string            `json:"display_name"`
+	Name          string            `json:"name"`
+	SourceType    string            `json:"source_type,omitempty"`
+	Image         string            `json:"image,omitempty"`
+	Tag           string            `json:"tag,omitempty"`
+	GitRepo       string            `json:"git_repo,omitempty"`
+	GitRef        string            `json:"git_ref,omitempty"`
+	BuildMethod   string            `json:"build_method,omitempty"`
+	SourcePath    string            `json:"source_path,omitempty"`
+	Dockerfile    string            `json:"dockerfile,omitempty"`
+	BuildTarget   string            `json:"build_target,omitempty"`
+	BuildArgs     map[string]string `json:"build_args,omitempty"`
+	ServerID      uint              `json:"server_id,omitempty"`
+	Location      string            `json:"location,omitempty"`
+	Node          string            `json:"node,omitempty"`
+	Command       []string          `json:"command,omitempty"`
+	Entrypoint    []string          `json:"entrypoint,omitempty"`
+	MemoryBytes   int64             `json:"memory_bytes,omitempty"`
+	NanoCPUs      int64             `json:"nano_cpus,omitempty"`
+	GPUCount      int64             `json:"gpu_count,omitempty"`
+	GPUKind       string            `json:"gpu_kind,omitempty"`
+	GPUCaps       []string          `json:"gpu_capabilities,omitempty"`
+	RunAsUser     string            `json:"run_as_user,omitempty"`
+	RestartPolicy string            `json:"restart_policy,omitempty"`
+	RuntimeKind   string            `json:"runtime_kind,omitempty"`
+	Replicas      int64             `json:"replicas,omitempty"`
+	Ports         []AppPort         `json:"ports,omitempty"`
+	Port          int64             `json:"port,omitempty"`
+	RegistryID    *uint             `json:"registry_id,omitempty"`
 }
 
 // AppUpdate is a PATCH: the server changes only the keys sent, so omitempty means "leave alone".
@@ -419,11 +430,18 @@ type AppUpdate struct {
 	Image       string    `json:"image,omitempty"`
 	Tag         string    `json:"tag,omitempty"`
 	Command     *[]string `json:"command,omitempty"`
-	MemoryBytes int64     `json:"memory_bytes"`
-	NanoCPUs    int64     `json:"nano_cpus"`
-	GPUCount    int64     `json:"gpu_count"`
-	GPUKind     string    `json:"gpu_kind"`
-	GPUCaps     []string  `json:"gpu_capabilities"`
+	// An empty list restores the image's ENTRYPOINT; [""] clears it.
+	Entrypoint  *[]string          `json:"entrypoint,omitempty"`
+	MiabiEnv    *bool              `json:"miabi_env,omitempty"`
+	SourcePath  *string            `json:"source_path,omitempty"`
+	Dockerfile  *string            `json:"dockerfile,omitempty"`
+	BuildTarget *string            `json:"build_target,omitempty"`
+	BuildArgs   *map[string]string `json:"build_args,omitempty"`
+	MemoryBytes int64              `json:"memory_bytes"`
+	NanoCPUs    int64              `json:"nano_cpus"`
+	GPUCount    int64              `json:"gpu_count"`
+	GPUKind     string             `json:"gpu_kind"`
+	GPUCaps     []string           `json:"gpu_capabilities"`
 	// Sent empty on purpose: "" restores the image's own user.
 	RunAsUser     string `json:"run_as_user"`
 	RestartPolicy string `json:"restart_policy,omitempty"`
@@ -459,6 +477,11 @@ func (c *Client) UpdateApp(ctx context.Context, id uint, in AppUpdate) (*Applica
 	return &a, nil
 }
 
+// SetAppMiabiEnv sends only miabi_env, since UpdateApp always sends the limits and registry.
+func (c *Client) SetAppMiabiEnv(ctx context.Context, id uint, on bool) error {
+	return c.do(ctx, http.MethodPatch, c.ws(fmt.Sprintf("/apps/%d", id)), map[string]bool{"miabi_env": on}, nil)
+}
+
 // AppSource is sent whole: the API clears the other source's fields, so a partial body would leave the app describing both.
 type AppSource struct {
 	SourceType string `json:"source_type"`
@@ -474,6 +497,10 @@ type AppSource struct {
 	Builder         string            `json:"builder,omitempty"`
 	Buildpacks      []string          `json:"buildpacks,omitempty"`
 	BuildEnv        map[string]string `json:"build_env,omitempty"`
+	SourcePath      string            `json:"source_path,omitempty"`
+	Dockerfile      string            `json:"dockerfile,omitempty"`
+	BuildTarget     string            `json:"build_target,omitempty"`
+	BuildArgs       map[string]string `json:"build_args,omitempty"`
 }
 
 type AppSourceResult struct {

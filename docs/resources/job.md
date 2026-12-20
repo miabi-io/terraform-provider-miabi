@@ -47,7 +47,7 @@ resource "miabi_job" "seed" {
 ### Optional
 
 - `backoff_limit` (Number) Retries of a failed run (0-10); 0 never retries.
-- `entrypoint` (List of String) Overrides the image's entrypoint.
+- `entrypoint` (List of String) Overrides the entrypoint. Unset uses the app's `entrypoint`, or the image's own when `image` is set.
 - `history_limit` (Number) Finished runs to keep; 0 keeps the default 20.
 - `image` (String) Runs a different image in the app's runtime context; empty runs the app's active release.
 - `registry` (String) Name of the Registry credential that pulls `image`.
