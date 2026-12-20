@@ -91,6 +91,8 @@ The provider reads the same settings as the `miabi` CLI.
 | Resource | Manages |
 |----------|---------|
 | `miabi_application` | An application from an image or a Git repository: deploys on create and on every change that affects the container. Covers env vars, ports, volumes, limits, GPUs, runtime and replicas, entrypoint and command, and Git build options (source path, Dockerfile, target, build args). |
+| `miabi_stack` | A group of applications sharing a network and environment variables; members join with `stack_id`. |
+| `miabi_git_repository` | A Git repository and its clone credential (write-only), attached to Git apps with `git_repository_id`. |
 | `miabi_route` | Publishes an application through the gateway on one or more hostnames, with middlewares and TLS. |
 | `miabi_database_instance` | A Postgres, MySQL, MariaDB, Redis, MongoDB or libSQL server. Changing `version` upgrades it in place. |
 | `miabi_database` | A logical database on an instance. |
@@ -107,7 +109,7 @@ Data sources: `miabi_workspace`, plus `miabi_application`, `miabi_database_insta
 
 ## Secrets without leaking them into state
 
-- `miabi_secret.value_wo` and `miabi_registry.secret_wo` are
+- `miabi_secret.value_wo`, `miabi_registry.secret_wo` and `miabi_git_repository.secret_wo` are
   [write-only arguments](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments):
   they are sent to Miabi but never stored in state. To rotate one, change it and bump its
   `_version` argument.

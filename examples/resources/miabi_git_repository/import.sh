@@ -1,0 +1,1 @@
+terraform import miabi_git_repository.platform platform
