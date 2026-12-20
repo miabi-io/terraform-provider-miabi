@@ -375,6 +375,7 @@ type Application struct {
 	Node            string            `json:"node"`
 	ExternalLabel   string            `json:"external_label"`
 	RegistryID      *uint             `json:"registry_id"`
+	StackID         *uint             `json:"stack_id"`
 	Mounts          []AppMount        `json:"mounts"`
 	Warnings        []string          `json:"warnings"`
 }
@@ -393,35 +394,37 @@ type AppPort struct {
 }
 
 type AppCreate struct {
-	DisplayName   string            `json:"display_name"`
-	Name          string            `json:"name"`
-	SourceType    string            `json:"source_type,omitempty"`
-	Image         string            `json:"image,omitempty"`
-	Tag           string            `json:"tag,omitempty"`
-	GitRepo       string            `json:"git_repo,omitempty"`
-	GitRef        string            `json:"git_ref,omitempty"`
-	BuildMethod   string            `json:"build_method,omitempty"`
-	SourcePath    string            `json:"source_path,omitempty"`
-	Dockerfile    string            `json:"dockerfile,omitempty"`
-	BuildTarget   string            `json:"build_target,omitempty"`
-	BuildArgs     map[string]string `json:"build_args,omitempty"`
-	ServerID      uint              `json:"server_id,omitempty"`
-	Location      string            `json:"location,omitempty"`
-	Node          string            `json:"node,omitempty"`
-	Command       []string          `json:"command,omitempty"`
-	Entrypoint    []string          `json:"entrypoint,omitempty"`
-	MemoryBytes   int64             `json:"memory_bytes,omitempty"`
-	NanoCPUs      int64             `json:"nano_cpus,omitempty"`
-	GPUCount      int64             `json:"gpu_count,omitempty"`
-	GPUKind       string            `json:"gpu_kind,omitempty"`
-	GPUCaps       []string          `json:"gpu_capabilities,omitempty"`
-	RunAsUser     string            `json:"run_as_user,omitempty"`
-	RestartPolicy string            `json:"restart_policy,omitempty"`
-	RuntimeKind   string            `json:"runtime_kind,omitempty"`
-	Replicas      int64             `json:"replicas,omitempty"`
-	Ports         []AppPort         `json:"ports,omitempty"`
-	Port          int64             `json:"port,omitempty"`
-	RegistryID    *uint             `json:"registry_id,omitempty"`
+	DisplayName     string            `json:"display_name"`
+	Name            string            `json:"name"`
+	SourceType      string            `json:"source_type,omitempty"`
+	Image           string            `json:"image,omitempty"`
+	Tag             string            `json:"tag,omitempty"`
+	GitRepo         string            `json:"git_repo,omitempty"`
+	GitRef          string            `json:"git_ref,omitempty"`
+	BuildMethod     string            `json:"build_method,omitempty"`
+	SourcePath      string            `json:"source_path,omitempty"`
+	Dockerfile      string            `json:"dockerfile,omitempty"`
+	BuildTarget     string            `json:"build_target,omitempty"`
+	BuildArgs       map[string]string `json:"build_args,omitempty"`
+	ServerID        uint              `json:"server_id,omitempty"`
+	Location        string            `json:"location,omitempty"`
+	Node            string            `json:"node,omitempty"`
+	Command         []string          `json:"command,omitempty"`
+	Entrypoint      []string          `json:"entrypoint,omitempty"`
+	MemoryBytes     int64             `json:"memory_bytes,omitempty"`
+	NanoCPUs        int64             `json:"nano_cpus,omitempty"`
+	GPUCount        int64             `json:"gpu_count,omitempty"`
+	GPUKind         string            `json:"gpu_kind,omitempty"`
+	GPUCaps         []string          `json:"gpu_capabilities,omitempty"`
+	RunAsUser       string            `json:"run_as_user,omitempty"`
+	RestartPolicy   string            `json:"restart_policy,omitempty"`
+	RuntimeKind     string            `json:"runtime_kind,omitempty"`
+	Replicas        int64             `json:"replicas,omitempty"`
+	Ports           []AppPort         `json:"ports,omitempty"`
+	Port            int64             `json:"port,omitempty"`
+	RegistryID      *uint             `json:"registry_id,omitempty"`
+	StackID         *uint             `json:"stack_id,omitempty"`
+	GitRepositoryID *uint             `json:"git_repository_id,omitempty"`
 }
 
 // AppUpdate is a PATCH: the server changes only the keys sent, so omitempty means "leave alone".
@@ -593,6 +596,12 @@ func (c *Client) DeployApp(ctx context.Context, appID uint, waitSecs int) (*Depl
 		return nil, err
 	}
 	return &out, nil
+}
+
+// ListDeployments returns the app's deployments, newest first.
+func (c *Client) ListDeployments(ctx context.Context, appID uint) ([]Deployment, error) {
+	var list []Deployment
+	return list, c.do(ctx, http.MethodGet, c.ws(fmt.Sprintf("/apps/%d/deployments", appID)), nil, &list)
 }
 
 func (c *Client) GetDeployment(ctx context.Context, appID, id uint) (*Deployment, error) {
@@ -867,6 +876,8 @@ const (
 	KindMiddleware       = "middlewares"
 	KindRoute            = "routes"
 	KindCronJob          = "cronjobs"
+	KindStack            = "stacks"
+	KindGitRepository    = "git-repositories"
 )
 
 // LookupID resolves a workspace-unique name to its id through the collection's list endpoint.

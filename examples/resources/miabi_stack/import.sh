@@ -1,0 +1,1 @@
+terraform import miabi_stack.guestbook guestbook

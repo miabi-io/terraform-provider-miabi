@@ -20,6 +20,7 @@ package provider
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"net/url"
 	pathpkg "path"
 	"regexp"
@@ -29,6 +30,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/miabi-io/terraform-provider-miabi/internal/client"
@@ -184,7 +186,10 @@ func envFromAPI(ctx context.Context, api []client.AppEnvVar, plain, secret types
 }
 
 // keepUnlessSourceChanges keeps an unset source field's state value while the source type stays the same.
-type keepUnlessSourceChanges struct{}
+type keepUnlessSourceChanges struct {
+	// repository also lets a newly chosen git_repository_id decide the URL.
+	repository bool
+}
 
 func (keepUnlessSourceChanges) Description(context.Context) string {
 	return "Keeps the current value unless source_type changes."
@@ -194,14 +199,52 @@ func (m keepUnlessSourceChanges) MarkdownDescription(ctx context.Context) string
 	return m.Description(ctx)
 }
 
-func (keepUnlessSourceChanges) PlanModifyString(ctx context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
+func (m keepUnlessSourceChanges) PlanModifyString(ctx context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
 	if req.State.Raw.IsNull() || !req.ConfigValue.IsNull() || !resp.PlanValue.IsUnknown() {
 		return
 	}
+	if m.repository {
+		var cfgRepo, curRepo types.Int64
+		resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("git_repository_id"), &cfgRepo)...)
+		resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("git_repository_id"), &curRepo)...)
+		if !cfgRepo.IsNull() && !cfgRepo.Equal(curRepo) {
+			return
+		}
+	}
+	if sourceTypeKept(ctx, req.Plan, req.State, &resp.Diagnostics) {
+		resp.PlanValue = req.StateValue
+	}
+}
+
+func sourceTypeKept(ctx context.Context, plan tfsdk.Plan, state tfsdk.State, diags *diag.Diagnostics) bool {
 	var planned, current types.String
-	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("source_type"), &planned)...)
-	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("source_type"), &current)...)
-	if planned.IsUnknown() || planned.Equal(current) {
+	diags.Append(plan.GetAttribute(ctx, path.Root("source_type"), &planned)...)
+	diags.Append(state.GetAttribute(ctx, path.Root("source_type"), &current)...)
+	return planned.IsUnknown() || planned.Equal(current)
+}
+
+// keepRepositoryUnlessURLChanges keeps the attached repository while the configured URL still names it.
+type keepRepositoryUnlessURLChanges struct{}
+
+func (keepRepositoryUnlessURLChanges) Description(context.Context) string {
+	return "Keeps the current repository unless git_repo or source_type changes."
+}
+
+func (m keepRepositoryUnlessURLChanges) MarkdownDescription(ctx context.Context) string {
+	return m.Description(ctx)
+}
+
+func (keepRepositoryUnlessURLChanges) PlanModifyInt64(ctx context.Context, req planmodifier.Int64Request, resp *planmodifier.Int64Response) {
+	if req.State.Raw.IsNull() || !req.ConfigValue.IsNull() || !resp.PlanValue.IsUnknown() {
+		return
+	}
+	var cfgURL, curURL types.String
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("git_repo"), &cfgURL)...)
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("git_repo"), &curURL)...)
+	if cfgURL.IsUnknown() || (!cfgURL.IsNull() && gitURLKey(cfgURL.ValueString()) != gitURLKey(curURL.ValueString())) {
+		return
+	}
+	if sourceTypeKept(ctx, req.Plan, req.State, &resp.Diagnostics) {
 		resp.PlanValue = req.StateValue
 	}
 }
@@ -355,4 +398,42 @@ func trimGitPath(p string) string {
 		p = p[:len(p)-4]
 	}
 	return strings.TrimRight(p, "/")
+}
+
+// syncEnvVars converges the managed keys from prev to next; keys neither ever listed are not touched.
+func syncEnvVars(ctx context.Context, prevPlain, prevSecret, nextPlain, nextSecret types.Map, diags *diag.Diagnostics,
+	setVar func(client.AppEnvVar) error, deleteVar func(string) error) {
+	oldPlain, oldSecret := stringMap(ctx, prevPlain, diags), stringMap(ctx, prevSecret, diags)
+	newPlain, newSecret := stringMap(ctx, nextPlain, diags), stringMap(ctx, nextSecret, diags)
+	if diags.HasError() {
+		return
+	}
+	for _, old := range []map[string]string{oldPlain, oldSecret} {
+		for k := range old {
+			_, plain := newPlain[k]
+			_, secret := newSecret[k]
+			if plain || secret {
+				continue
+			}
+			if err := deleteVar(k); err != nil && !client.IsNotFound(err) {
+				diags.AddError("Unable to remove environment variable", fmt.Sprintf("%s: %s", k, err))
+				return
+			}
+		}
+	}
+	set := func(vals, old map[string]string, otherOld map[string]string, secret bool) {
+		for k, v := range vals {
+			if ov, ok := old[k]; ok && ov == v {
+				if _, moved := otherOld[k]; !moved {
+					continue
+				}
+			}
+			if err := setVar(client.AppEnvVar{Key: k, Value: v, IsSecret: secret}); err != nil {
+				diags.AddError("Unable to set environment variable", fmt.Sprintf("%s: %s", k, err))
+				return
+			}
+		}
+	}
+	set(newPlain, oldPlain, oldSecret, false)
+	set(newSecret, oldSecret, oldPlain, true)
 }

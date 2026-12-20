@@ -105,6 +105,7 @@ resource "miabi_application" "worker" {
 - `env` (Map of String) Environment variables. Only the keys listed here are managed; variables set elsewhere (a database link, the console) are left alone. A value may reference a workspace secret as `${{ secrets.NAME }}`.
 - `git_ref` (String) Git branch or ref to build. Git source only; defaults to the repository's default branch.
 - `git_repo` (String) Git clone URL, e.g. `https://github.com/org/web`. Git source only. Miabi attaches the app to the workspace's saved Git repository with this URL, creating one when none exists; a token in the URL moves into that repository's credential. The repository stays when the app is destroyed.
+- `git_repository_id` (Number) Id of the `miabi_git_repository` the app clones, whose credential it uses. Unset, Miabi picks the workspace's repository with the `git_repo` URL, or creates one. Git source only.
 - `gpu_capabilities` (Set of String) Extra NVIDIA driver capabilities: `video`, `graphics`, `display`, `compat32`. `compute` and `utility` are always included; add `video` for NVENC/NVDEC.
 - `gpu_count` (Number) Whole GPU devices to attach (`0` = none). The workspace's plan must allow GPUs, and the restricted security profile refuses them.
 - `gpu_kind` (String) Narrow the GPUs to a vendor or model, e.g. `nvidia` or `A100`. Unset uses any enabled card on the app's node.
@@ -126,6 +127,7 @@ resource "miabi_application" "worker" {
 - `server_id` (Number) Node to place the app on (unset = the local node). Platform admins only. Immutable.
 - `source_path` (String) Build context inside the repository, e.g. `services/api`; unset builds from the root. Git source only.
 - `source_type` (String) Where the app's image comes from: `image` (default) or `git`. Changing it switches the source **in place**: the app keeps its domains, environment, volumes, databases and history. The fields of the source being left are cleared and a pipeline adopted from the old repository is removed.
+- `stack_id` (Number) Id of the `miabi_stack` the app belongs to; it then shares the stack's network and variables. Unset keeps the app out of any stack, removing it from one it was added to elsewhere.
 - `tag` (String) Image tag, e.g. `1.4.0`. Defaults to `latest`. Image source only.
 
 ### Read-Only

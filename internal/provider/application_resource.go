@@ -60,6 +60,8 @@ type applicationModel struct {
 	Image         types.String `tfsdk:"image"`
 	Tag           types.String `tfsdk:"tag"`
 	GitRepo       types.String `tfsdk:"git_repo"`
+	GitRepoID     types.Int64  `tfsdk:"git_repository_id"`
+	StackID       types.Int64  `tfsdk:"stack_id"`
 	GitRef        types.String `tfsdk:"git_ref"`
 	BuildMethod   types.String `tfsdk:"build_method"`
 	SourcePath    types.String `tfsdk:"source_path"`
@@ -164,7 +166,19 @@ func (r *applicationResource) Schema(_ context.Context, _ resource.SchemaRequest
 					"token in the URL moves into that repository's credential. The repository stays when the app is destroyed.",
 				Optional:      true,
 				Computed:      true,
-				PlanModifiers: []planmodifier.String{keepUnlessSourceChanges{}},
+				PlanModifiers: []planmodifier.String{keepUnlessSourceChanges{repository: true}},
+			},
+			"git_repository_id": schema.Int64Attribute{
+				MarkdownDescription: "Id of the `miabi_git_repository` the app clones, whose credential it uses. Unset, " +
+					"Miabi picks the workspace's repository with the `git_repo` URL, or creates one. Git source only.",
+				Optional:      true,
+				Computed:      true,
+				PlanModifiers: []planmodifier.Int64{keepRepositoryUnlessURLChanges{}},
+			},
+			"stack_id": schema.Int64Attribute{
+				MarkdownDescription: "Id of the `miabi_stack` the app belongs to; it then shares the stack's network and " +
+					"variables. Unset keeps the app out of any stack, removing it from one it was added to elsewhere.",
+				Optional: true,
 			},
 			"git_ref": schema.StringAttribute{
 				MarkdownDescription: "Git branch or ref to build. Git source only; defaults to the repository's default branch.",
@@ -411,35 +425,37 @@ func (r *applicationResource) Create(ctx context.Context, req resource.CreateReq
 		displayName = plan.Name.ValueString()
 	}
 	a, err := r.client.CreateApp(ctx, client.AppCreate{
-		DisplayName:   displayName,
-		Name:          plan.Name.ValueString(),
-		SourceType:    plan.SourceType.ValueString(),
-		Image:         plan.Image.ValueString(),
-		Tag:           plan.Tag.ValueString(),
-		GitRepo:       plan.GitRepo.ValueString(),
-		GitRef:        plan.GitRef.ValueString(),
-		BuildMethod:   plan.BuildMethod.ValueString(),
-		SourcePath:    plan.SourcePath.ValueString(),
-		Dockerfile:    plan.Dockerfile.ValueString(),
-		BuildTarget:   plan.BuildTarget.ValueString(),
-		BuildArgs:     stringMapOrNil(ctx, plan.BuildArgs, &resp.Diagnostics),
-		ServerID:      uint(plan.ServerID.ValueInt64()),
-		Location:      plan.Location.ValueString(),
-		Node:          plan.Node.ValueString(),
-		Command:       cmd,
-		Entrypoint:    stringList(ctx, plan.Entrypoint, &resp.Diagnostics),
-		MemoryBytes:   plan.MemoryBytes.ValueInt64(),
-		NanoCPUs:      plan.NanoCPUs.ValueInt64(),
-		GPUCount:      plan.GPUCount.ValueInt64(),
-		GPUKind:       plan.GPUKind.ValueString(),
-		GPUCaps:       stringSet(ctx, plan.GPUCaps, &resp.Diagnostics),
-		RunAsUser:     plan.RunAsUser.ValueString(),
-		RestartPolicy: plan.RestartPolicy.ValueString(),
-		RuntimeKind:   plan.RuntimeKind.ValueString(),
-		Replicas:      plan.Replicas.ValueInt64(),
-		Ports:         ports,
-		Port:          plan.PrimaryPort.ValueInt64(),
-		RegistryID:    optionalUint(plan.RegistryID),
+		DisplayName:     displayName,
+		Name:            plan.Name.ValueString(),
+		SourceType:      plan.SourceType.ValueString(),
+		Image:           plan.Image.ValueString(),
+		Tag:             plan.Tag.ValueString(),
+		GitRepo:         plan.GitRepo.ValueString(),
+		GitRef:          plan.GitRef.ValueString(),
+		BuildMethod:     plan.BuildMethod.ValueString(),
+		SourcePath:      plan.SourcePath.ValueString(),
+		Dockerfile:      plan.Dockerfile.ValueString(),
+		BuildTarget:     plan.BuildTarget.ValueString(),
+		BuildArgs:       stringMapOrNil(ctx, plan.BuildArgs, &resp.Diagnostics),
+		ServerID:        uint(plan.ServerID.ValueInt64()),
+		Location:        plan.Location.ValueString(),
+		Node:            plan.Node.ValueString(),
+		Command:         cmd,
+		Entrypoint:      stringList(ctx, plan.Entrypoint, &resp.Diagnostics),
+		MemoryBytes:     plan.MemoryBytes.ValueInt64(),
+		NanoCPUs:        plan.NanoCPUs.ValueInt64(),
+		GPUCount:        plan.GPUCount.ValueInt64(),
+		GPUKind:         plan.GPUKind.ValueString(),
+		GPUCaps:         stringSet(ctx, plan.GPUCaps, &resp.Diagnostics),
+		RunAsUser:       plan.RunAsUser.ValueString(),
+		RestartPolicy:   plan.RestartPolicy.ValueString(),
+		RuntimeKind:     plan.RuntimeKind.ValueString(),
+		Replicas:        plan.Replicas.ValueInt64(),
+		Ports:           ports,
+		Port:            plan.PrimaryPort.ValueInt64(),
+		RegistryID:      optionalUint(plan.RegistryID),
+		StackID:         optionalUint(plan.StackID),
+		GitRepositoryID: optionalUint(plan.GitRepoID),
 	})
 	if err != nil {
 		resp.Diagnostics.AddError("Unable to create application", err.Error())
@@ -540,12 +556,18 @@ func (r *applicationResource) Update(ctx context.Context, req resource.UpdateReq
 			}
 			src.Builder, src.Buildpacks, src.BuildEnv = cur.Builder, cur.Buildpacks, cur.BuildEnv
 			carryBuildOptions(ctx, &src, plan, cur, &resp.Diagnostics)
-			if gitURLKey(src.GitRepo) == gitURLKey(cur.GitRepo) {
+			if src.GitRepositoryID == nil && gitURLKey(src.GitRepo) == gitURLKey(cur.GitRepo) {
 				src.GitRepositoryID = cur.GitRepositoryID
 			}
 		}
 		if _, err := r.client.SetAppSource(ctx, id, src); err != nil {
 			resp.Diagnostics.AddError("Unable to change the application source", err.Error())
+			return
+		}
+	}
+	if !plan.StackID.Equal(state.StackID) {
+		r.moveStack(ctx, id, optionalUint(state.StackID), optionalUint(plan.StackID), &resp.Diagnostics)
+		if resp.Diagnostics.HasError() {
 			return
 		}
 	}
@@ -667,7 +689,6 @@ func (r *applicationResource) Delete(ctx context.Context, req resource.DeleteReq
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	stopped := false
 	err := client.Poll(ctx, 3*time.Second, 5*time.Minute, func() (bool, error) {
 		err := r.client.DeleteApp(ctx, id)
 		if err == nil || client.IsNotFound(err) {
@@ -676,11 +697,9 @@ func (r *applicationResource) Delete(ctx context.Context, req resource.DeleteReq
 		if !client.IsInUse(err) {
 			return false, err
 		}
-		if !stopped {
-			if serr := r.client.StopApp(ctx, id); serr != nil && !client.IsInUse(serr) {
-				return false, fmt.Errorf("stop before delete: %w", serr)
-			}
-			stopped = true
+		// Asked again each round: a deployment still running when the first stop landed starts the app back up.
+		if serr := r.client.StopApp(ctx, id); serr != nil && !client.IsInUse(serr) {
+			return false, fmt.Errorf("stop before delete: %w", serr)
 		}
 		return false, nil
 	})
@@ -737,41 +756,10 @@ func (r *applicationResource) refresh(ctx context.Context, id uint, plan applica
 	r.setState(ctx, a, plan, nil, diags, state)
 }
 
-// syncEnv converges the managed keys from prev to next; keys neither ever listed are not touched.
 func (r *applicationResource) syncEnv(ctx context.Context, id uint, prev, next applicationModel, diags *diag.Diagnostics) {
-	oldPlain, oldSecret := stringMap(ctx, prev.Env, diags), stringMap(ctx, prev.SecretEnv, diags)
-	newPlain, newSecret := stringMap(ctx, next.Env, diags), stringMap(ctx, next.SecretEnv, diags)
-	if diags.HasError() {
-		return
-	}
-	for _, old := range []map[string]string{oldPlain, oldSecret} {
-		for k := range old {
-			_, plain := newPlain[k]
-			_, secret := newSecret[k]
-			if plain || secret {
-				continue
-			}
-			if err := r.client.DeleteAppEnv(ctx, id, k); err != nil && !client.IsNotFound(err) {
-				diags.AddError("Unable to remove environment variable", fmt.Sprintf("%s: %s", k, err))
-				return
-			}
-		}
-	}
-	set := func(vals, old map[string]string, otherOld map[string]string, secret bool) {
-		for k, v := range vals {
-			if ov, ok := old[k]; ok && ov == v {
-				if _, moved := otherOld[k]; !moved {
-					continue
-				}
-			}
-			if err := r.client.SetAppEnv(ctx, id, client.AppEnvVar{Key: k, Value: v, IsSecret: secret}); err != nil {
-				diags.AddError("Unable to set environment variable", fmt.Sprintf("%s: %s", k, err))
-				return
-			}
-		}
-	}
-	set(newPlain, oldPlain, oldSecret, false)
-	set(newSecret, oldSecret, oldPlain, true)
+	syncEnvVars(ctx, prev.Env, prev.SecretEnv, next.Env, next.SecretEnv, diags,
+		func(v client.AppEnvVar) error { return r.client.SetAppEnv(ctx, id, v) },
+		func(k string) error { return r.client.DeleteAppEnv(ctx, id, k) })
 }
 
 // setState writes the API application into state; env is nil after a write, when the plan's maps are authoritative.
@@ -785,6 +773,8 @@ func (r *applicationResource) setState(ctx context.Context, a *client.Applicatio
 		Image:         types.StringValue(a.Image),
 		Tag:           types.StringValue(a.Tag),
 		GitRepo:       keepEquivalentGitURL(cfg.GitRepo, a.GitRepo),
+		GitRepoID:     optionalUintValue(a.GitRepositoryID),
+		StackID:       optionalUintValue(a.StackID),
 		GitRef:        types.StringValue(a.GitRef),
 		BuildMethod:   types.StringValue(a.BuildMethod),
 		SourcePath:    managedString(cfg.SourcePath, a.SourcePath, cleanBuildPath),
@@ -892,7 +882,8 @@ func sourceChanged(plan, state applicationModel) bool {
 		}
 		return a.ValueString() != b.ValueString()
 	}
-	return changed(plan.GitRepo, state.GitRepo) ||
+	repoChanged := !plan.GitRepoID.IsUnknown() && !plan.GitRepoID.IsNull() && !plan.GitRepoID.Equal(state.GitRepoID)
+	return repoChanged || changed(plan.GitRepo, state.GitRepo) ||
 		changed(plan.GitRef, state.GitRef) ||
 		changed(plan.BuildMethod, state.BuildMethod)
 }
@@ -909,13 +900,14 @@ func appSourceFrom(plan applicationModel) client.AppSource {
 	}
 	if st == "git" {
 		return client.AppSource{
-			SourceType:  "git",
-			GitRepo:     plan.GitRepo.ValueString(),
-			GitRef:      plan.GitRef.ValueString(),
-			BuildMethod: plan.BuildMethod.ValueString(),
-			SourcePath:  plan.SourcePath.ValueString(),
-			Dockerfile:  plan.Dockerfile.ValueString(),
-			BuildTarget: plan.BuildTarget.ValueString(),
+			SourceType:      "git",
+			GitRepositoryID: optionalUint(plan.GitRepoID),
+			GitRepo:         plan.GitRepo.ValueString(),
+			GitRef:          plan.GitRef.ValueString(),
+			BuildMethod:     plan.BuildMethod.ValueString(),
+			SourcePath:      plan.SourcePath.ValueString(),
+			Dockerfile:      plan.Dockerfile.ValueString(),
+			BuildTarget:     plan.BuildTarget.ValueString(),
 		}
 	}
 	return client.AppSource{
@@ -933,4 +925,19 @@ func changedNode(plan, state types.String) *string {
 	}
 	n := plan.ValueString()
 	return &n
+}
+
+// moveStack leaves the old stack before joining the new one, since Miabi refuses an app that is in another stack.
+func (r *applicationResource) moveStack(ctx context.Context, id uint, from, to *uint, diags *diag.Diagnostics) {
+	if from != nil {
+		if err := r.client.RemoveStackApp(ctx, *from, id); err != nil && !client.IsNotFound(err) {
+			diags.AddError("Unable to remove the application from its stack", err.Error())
+			return
+		}
+	}
+	if to != nil {
+		if err := r.client.AddStackApp(ctx, *to, id); err != nil {
+			diags.AddError("Unable to add the application to the stack", err.Error())
+		}
+	}
 }

@@ -54,6 +54,8 @@ func TestProviderSchema(t *testing.T) {
 		"miabi_registry",
 		"miabi_middleware",
 		"miabi_route",
+		"miabi_stack",
+		"miabi_git_repository",
 	}
 	for _, name := range wantResources {
 		if _, ok := resp.ResourceSchemas[name]; !ok {

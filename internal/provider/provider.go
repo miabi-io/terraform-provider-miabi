@@ -148,6 +148,8 @@ func (p *miabiProvider) Resources(_ context.Context) []func() resource.Resource 
 		NewApplicationResource,
 		NewMiddlewareResource,
 		NewRouteResource,
+		NewStackResource,
+		NewGitRepositoryResource,
 	}
 }
 
