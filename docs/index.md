@@ -17,7 +17,7 @@ terraform {
   required_providers {
     miabi = {
       source  = "miabi-io/miabi"
-      version = "~> 0.1"
+      version = "~> 0.2"
     }
   }
 }
