@@ -53,6 +53,11 @@ signs:
       - "${artifact}"
 
 release:
+  # Prepended so the requirement sits above notes generated on GitHub; bump it with the README's Requirements.
+  mode: prepend
+  header: |
+    **Requires Miabi v1.10.37 or later.** Against an older server a cronjob created with `enabled = false` is stored enabled, and the apply fails with an inconsistent result.
+
   extra_files:
     - glob: terraform-registry-manifest.json
       name_template: "{{ .ProjectName }}_{{ .Version }}_manifest.json"

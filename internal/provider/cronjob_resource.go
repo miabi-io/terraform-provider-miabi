@@ -176,13 +176,6 @@ func (r *cronJobResource) Create(ctx context.Context, req resource.CreateRequest
 		resp.Diagnostics.AddError("Unable to create cronjob", err.Error())
 		return
 	}
-	// The server's insert drops enabled=false (a GORM default:true column), so a paused schedule is saved again.
-	if cj.Enabled && !in.Enabled {
-		if cj, err = r.client.UpdateCronJob(ctx, cj.ID, in); err != nil {
-			resp.Diagnostics.AddError("Unable to pause the new cronjob", err.Error())
-			return
-		}
-	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, cronJobToModel(ctx, cj, plan, &resp.Diagnostics))...)
 }
 

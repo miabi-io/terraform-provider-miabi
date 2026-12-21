@@ -12,7 +12,7 @@ The provider talks to Miabi's public `/api/v1` API. OpenTofu works out of the bo
 ## Requirements
 
 - Terraform 1.11 or later, or OpenTofu 1.11 or later. Write-only secret arguments need these versions.
-- A Miabi server and an API key with the `write` and `deploy` scopes.
+- Miabi v1.10.37 or later (provider v0.2.0 needs v1.10.36), and an API key with the `write` and `deploy` scopes.
 - Go 1.27 or later, only to build from source.
 
 ## Usage
@@ -22,7 +22,7 @@ terraform {
   required_providers {
     miabi = {
       source  = "miabi-io/miabi"
-      version = "~> 0.1"
+      version = "~> 0.2"
     }
   }
 }
