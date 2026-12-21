@@ -150,6 +150,8 @@ func (p *miabiProvider) Resources(_ context.Context) []func() resource.Resource 
 		NewRouteResource,
 		NewStackResource,
 		NewGitRepositoryResource,
+		NewCertificateResource,
+		NewDomainCertificateResource,
 	}
 }
 
@@ -161,6 +163,7 @@ func (p *miabiProvider) DataSources(_ context.Context) []func() datasource.DataS
 		NewVolumeDataSource,
 		NewSecretDataSource,
 		NewMiddlewareDataSource,
+		NewCertificateDataSource,
 	}
 }
 

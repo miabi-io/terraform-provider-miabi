@@ -94,6 +94,8 @@ The provider reads the same settings as the `miabi` CLI.
 | `miabi_stack` | A group of applications sharing a network and environment variables; members join with `stack_id`. |
 | `miabi_git_repository` | A Git repository and its clone credential (write-only), attached to Git apps with `git_repository_id`. |
 | `miabi_route` | Publishes an application through the gateway on one or more hostnames, with middlewares and TLS. |
+| `miabi_certificate` | A TLS certificate issued by Miabi over DNS-01 (`acme`), or one you bring (`import`) with its key in a workspace secret. |
+| `miabi_domain_certificate` | Serves a certificate on every route under a domain that sets no TLS of its own. |
 | `miabi_database_instance` | A Postgres, MySQL, MariaDB, Redis, MongoDB or libSQL server. Changing `version` upgrades it in place. |
 | `miabi_database` | A logical database on an instance. |
 | `miabi_database_link` | Links a database to an application and injects its connection variables. |
@@ -105,7 +107,7 @@ The provider reads the same settings as the `miabi` CLI.
 | `miabi_job` | A one-off job that runs according to its run policy. |
 
 Data sources: `miabi_workspace`, plus `miabi_application`, `miabi_database_instance`, `miabi_volume`,
-`miabi_secret` (metadata only) and `miabi_middleware`, each looked up by `name` or `id`.
+`miabi_secret` (metadata only), `miabi_middleware` and `miabi_certificate`, each looked up by `name` or `id`.
 
 ## Secrets without leaking them into state
 
@@ -115,6 +117,8 @@ Data sources: `miabi_workspace`, plus `miabi_application`, `miabi_database_insta
   `_version` argument.
 - Reference a secret from an application with `env = { KEY = "$${{ secrets.NAME }}" }`. Miabi
   resolves the reference at deploy time, so the value never passes through Terraform.
+- An imported `miabi_certificate` takes its private key from a workspace secret (`key_secret`), so the
+  key never sits in the certificate's state. Only the public chain does.
 - `miabi_application.secret_env` stores the variables encrypted in Miabi, but the values do sit in
   Terraform state (marked sensitive). Prefer a secret reference.
 
